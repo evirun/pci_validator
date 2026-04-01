@@ -1,0 +1,119 @@
+{
+  "_meta": {
+    "description": "Config-driven rule engine definitions. Add or modify rules here without changing Python source.",
+    "schema_version": "1.0"
+  },
+  "thresholds": {
+    "broad_cidr_prefix_max": 8,
+    "sensitive_ports": [5432, 3306, 1521, 27017, 6379, 9200, 1433, 5984],
+    "admin_ports": [22, 3389],
+    "needs_review_ports": [443, 80, 8080, 8443]
+  },
+  "rules": [
+    {
+      "id": "RULE-A",
+      "name": "Admin port exposed to internet on CDE host",
+      "enabled": true,
+      "direction": "inbound",
+      "applies_to_env": "CDE",
+      "trigger": "admin_port_broad_source",
+      "severity": "HIGH",
+      "default_status": "NON_COMPLIANT",
+      "can_be_justified": false,
+      "pci_req": "PCI DSS v4.0 Req 1.3.1 — inbound traffic restricted; admin ports must not be internet-facing on CDE hosts",
+      "iso27001_ref": "ISO 27001 A.9.4.2 — secure log-on; A.13.1.1 — network controls",
+      "description_template": "CDE service '{dst}' exposes admin port {port} to '{src}'. An internet-facing admin port on a CDE system is an immediate Req 1.3.1 violation and a critical attack surface — if exploited, an attacker gains direct shell access to the cardholder data environment.",
+      "remediation_template": "Remove the broad inbound rule for port {port} immediately. Restrict SSH/RDP to the VPN security group only. Consider eliminating the need for inbound admin ports entirely by adopting AWS Systems Manager Session Manager."
+    },
+    {
+      "id": "RULE-B",
+      "name": "Non-CDE direct access to CDE on sensitive database port",
+      "enabled": true,
+      "direction": "inbound",
+      "applies_to_env": "CDE",
+      "trigger": "non_cde_to_cde_sensitive_port",
+      "severity": "HIGH",
+      "default_status": "NON_COMPLIANT",
+      "can_be_justified": false,
+      "pci_req": "PCI DSS v4.0 Req 1.3.2 — inbound to CDE restricted to only necessary, authorized traffic",
+      "iso27001_ref": "ISO 27001 A.13.1.3 — segregation in networks",
+      "description_template": "Non-CDE service '{src}' has direct network-level access to CDE service '{dst}' on port {port}. Any process on '{src}' can issue arbitrary queries against the CDE data store — including reading raw encrypted PANs. No transport-layer control (TLS, VPN) mitigates this: the capability to access the data exists at the network layer.",
+      "remediation_template": "Remove the direct DB rule. '{src}' must consume data through a CDE-side API that enforces authentication, authorisation, and column-level masking. This violation cannot be resolved via a justification entry — it requires an architectural fix."
+    },
+    {
+      "id": "RULE-C",
+      "name": "CDE service accepts inbound from overly broad CIDR",
+      "enabled": true,
+      "direction": "inbound",
+      "applies_to_env": "CDE",
+      "trigger": "cde_broad_inbound",
+      "severity": "MEDIUM",
+      "default_status": "NEEDS_REVIEW",
+      "can_be_justified": true,
+      "pci_req": "PCI DSS v4.0 Req 1.3.1 — inbound sources must be as specific as possible",
+      "iso27001_ref": "ISO 27001 A.13.1.1 — network controls",
+      "description_template": "CDE service '{dst}' accepts inbound on port {port} from '{src}'. PCI DSS Req 1.3.1 requires inbound sources to be as specific as possible. This rule cannot be validated without additional context: if the endpoint is public-facing (e.g., webhook receiver), compensating controls must be documented.",
+      "remediation_template": "Narrow the source to a specific security group. If the endpoint must be public, document compensating controls (WAF policy, OAuth 2.0 scope, rate limiting) in the justification register with CISO approval."
+    },
+    {
+      "id": "RULE-D",
+      "name": "Undocumented cross-boundary flow (non-sensitive port)",
+      "enabled": true,
+      "direction": "inbound",
+      "applies_to_env": "CDE",
+      "trigger": "undocumented_cross_boundary",
+      "severity": "MEDIUM",
+      "default_status": "NON_COMPLIANT",
+      "can_be_justified": true,
+      "pci_req": "PCI DSS v4.0 Req 1.2.1 — all NSC rules must have a documented, approved business justification",
+      "iso27001_ref": "ISO 27001 A.13.1.2 — security of network services; A.18.2.2 — compliance with security policies",
+      "description_template": "Cross-boundary inbound: non-CDE '{src}' to CDE '{dst}' on port {port}. No business justification is documented for this flow. PCI DSS Req 1.2.1 requires every NSC rule to have documented, approved business justification — undocumented rules cannot be validated by a QSA.",
+      "remediation_template": "Option A: Add a justification entry (business reason, compensating controls, CISO approval, review date). Option B: Remove the rule if no valid business need exists."
+    },
+    {
+      "id": "RULE-E",
+      "name": "CDE outbound on sensitive port to broad CIDR",
+      "enabled": true,
+      "direction": "outbound",
+      "applies_to_env": "CDE",
+      "trigger": "cde_outbound_sensitive_broad",
+      "severity": "HIGH",
+      "default_status": "NON_COMPLIANT",
+      "can_be_justified": false,
+      "pci_req": "PCI DSS v4.0 Req 1.3.4 — outbound traffic from CDE restricted to necessary, authorized destinations",
+      "iso27001_ref": "ISO 27001 A.13.1.1 — network controls; A.13.2.1 — information transfer policies",
+      "description_template": "CDE service '{src}' allows outbound on sensitive port {port} to '{dst}'. This creates a data exfiltration path: cardholder data could be written to any host in that CIDR range.",
+      "remediation_template": "Replace the broad CIDR with an explicit destination security group. CDE services must never have open outbound on DB/cache ports to wide address ranges."
+    },
+    {
+      "id": "RULE-F",
+      "name": "CDE outbound on sensitive port to non-CDE service",
+      "enabled": true,
+      "direction": "outbound",
+      "applies_to_env": "CDE",
+      "trigger": "cde_outbound_sensitive_noncde",
+      "severity": "HIGH",
+      "default_status": "NON_COMPLIANT",
+      "can_be_justified": false,
+      "pci_req": "PCI DSS v4.0 Req 1.3.4 — outbound traffic from CDE restricted to necessary, authorized destinations",
+      "iso27001_ref": "ISO 27001 A.13.1.1 — network controls; A.13.2.1 — information transfer policies",
+      "description_template": "CDE service '{src}' pushes data on sensitive port {port} to non-CDE service '{dst}'. Raw database-level records can move from the CDE into a non-CDE environment that does not meet PCI DSS requirements — a cardholder data exfiltration path.",
+      "remediation_template": "Route data through a sanitising/masking layer before it crosses the CDE boundary. The non-CDE service should consume a PCI-safe API, not a raw database connection."
+    },
+    {
+      "id": "RULE-G",
+      "name": "Indirect (transitive) non-CDE access to CDE via gateway",
+      "enabled": true,
+      "direction": "inbound",
+      "applies_to_env": "CDE",
+      "trigger": "transitive_access",
+      "severity": "MEDIUM",
+      "default_status": "NEEDS_REVIEW",
+      "can_be_justified": true,
+      "pci_req": "PCI DSS v4.0 Req 1.3.2 — restrict inbound; Req 1.2.1 — all paths must be documented",
+      "iso27001_ref": "ISO 27001 A.13.1.3 — segregation in networks",
+      "description_template": "Non-CDE service '{src}' can reach CDE service '{dst}' via intermediate hop(s): {path}. Indirect access paths bypass the apparent boundary and are a common source of scope creep. This finding requires human review — the intermediate service may be a legitimate gateway or an unintended pivot point.",
+      "remediation_template": "Review the full access path. If '{intermediate}' is a legitimate gateway (e.g., API gateway, load balancer), document it as an in-scope CDE boundary component. If it is an unintended pivot, restrict its outbound rules to prevent CDE access."
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "_meta": {
+    "description": "Accepted risk register for PCI DSS Req 1 cross-boundary flows. Each entry documents the business justification, approval chain, and compensating controls. Violations matching an entry are classified as ACCEPTED_RISK rather than NON_COMPLIANT.",
+    "owner": "CISO",
+    "review_cadence": "annual"
+  },
+  "justifications": [
+    {
+      "id": "JTF-001",
+      "source_service": "audit-log-service",
+      "destination_service": "compliance-reporting",
+      "port": 443,
+      "protocol": "tcp",
+      "business_justification": "audit-log-service must deliver structured audit events to compliance-reporting for AML/SAR report generation. This is a regulatory requirement under local fintech licensing in MX, CO, and BR. The flow is push-only: audit-log-service cannot query any CDE system.",
+      "compensating_controls": [
+        "TLS 1.3 with mutual certificate authentication (mTLS) enforced on both sides",
+        "Push-only architecture: audit-log-service has no inbound rules from CDE",
+        "Payload schema validation: only structured event objects accepted (no raw SQL results)",
+        "audit-log-service is SOC 2 Type II certified (report on file: SOC2-2024-ALS-R2)",
+        "WORM log storage on both sides (AWS S3 Object Lock, 7-year retention)",
+        "Annual penetration test of audit-log-service (last: 2024-11-10, no critical findings)"
+      ],
+      "approved_by": "CISO",
+      "approval_date": "2024-03-15",
+      "review_date": "2025-03-15",
+      "pci_dss_reference": "PCI DSS v4.0 Req 1.3.2 — inbound restricted to necessary traffic with documented business need",
+      "iso27001_reference": "ISO 27001 A.13.1.3 — segregation in networks; A.18.1.1 applicable legal requirements"
+    },
+    {
+      "id": "JTF-002",
+      "source_service": "compliance-reporting",
+      "destination_service": "EXTERNAL_REGULATORS",
+      "port": 443,
+      "protocol": "tcp",
+      "business_justification": "Outbound HTTPS to regulatory bodies (CNBV MX, SFC CO, BCB BR) for mandatory SAR and AML filing. Traffic is TLS 1.3 encrypted. Payload contains aggregated transaction counts and flagged merchant IDs — no raw PANs.",
+      "compensating_controls": [
+        "WAF egress allowlist: only known regulator IP ranges permitted as destinations",
+        "TLS 1.3 enforced; certificate pinning for regulator endpoints",
+        "Payload pre-processing: PAN fields stripped before report generation",
+        "Outbound DLP scanner logs all payloads for post-transmission audit"
+      ],
+      "approved_by": "General Counsel + CISO",
+      "approval_date": "2024-01-10",
+      "review_date": "2025-01-10",
+      "pci_dss_reference": "PCI DSS v4.0 Req 1.3.4 — outbound restricted to necessary destinations",
+      "iso27001_reference": "ISO 27001 A.18.1.1 — identification of applicable legislation"
+    },
+    {
+      "id": "JTF-003",
+      "source_service": "EXTERNAL_CARD_NETWORKS",
+      "destination_service": "tokenization-service",
+      "port": 443,
+      "protocol": "tcp",
+      "business_justification": "tokenization-service must accept inbound webhook callbacks from Visa and Mastercard for 3DS v2 authentication flows. Card network IP ranges are dynamic and published quarterly; a static allowlist is maintained in the WAF and reviewed on the same cadence.",
+      "compensating_controls": [
+        "WAF IP allowlist: Visa and Mastercard published CIDR ranges only (reviewed quarterly)",
+        "OAuth 2.0 client credentials enforced for every callback request",
+        "HMAC-SHA256 signature validation on each webhook payload",
+        "Rate limiting: 2,000 req/min per source IP; auto-block on breach",
+        "All callbacks logged to SIEM with 90-day retention"
+      ],
+      "approved_by": "CTO + CISO",
+      "approval_date": "2024-02-20",
+      "review_date": "2025-02-20",
+      "pci_dss_reference": "PCI DSS v4.0 Req 1.3.1 — inbound to CDE restricted; public-facing with additional controls documented",
+      "iso27001_reference": "ISO 27001 A.13.1.1 — network controls"
+    }
+  ]
+}

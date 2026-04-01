@@ -1,0 +1,290 @@
+{
+  "_meta": {
+    "description": "test payment infrastructure — AWS Security Group definitions",
+    "schema_version": "1.1",
+    "environment_labels": {
+      "CDE": "Cardholder Data Environment — systems that store, process, or transmit cardholder data",
+      "non-CDE": "Systems with no direct cardholder data access"
+    },
+    "generated": "2025-04-01",
+    "region": "us-east-1"
+  },
+  "security_groups": [
+    {
+      "id": "sg-001",
+      "name": "payment-api-sg",
+      "service": "payment-api",
+      "environment": "CDE",
+      "tier": "api",
+      "tags": ["pci-inscope", "internet-facing"],
+      "description": "Core payment processing API. Receives tokenized card requests, orchestrates authorization with card networks, writes transaction records.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 443, "source": "sg-010", "description": "HTTPS from internal load balancer"},
+        {"protocol": "tcp", "port": 443, "source": "sg-009", "description": "HTTPS from API gateway"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 5432, "destination": "sg-002", "description": "Write transactions to payment DB"},
+        {"protocol": "tcp", "port": 443,  "destination": "sg-003", "description": "Forward PANs for tokenization"},
+        {"protocol": "tcp", "port": 443,  "destination": "sg-004", "description": "Request fraud scoring"}
+      ]
+    },
+    {
+      "id": "sg-002",
+      "name": "payment-db-sg",
+      "service": "payment-transactions-db",
+      "environment": "CDE",
+      "tier": "data",
+      "tags": ["pci-inscope", "contains-pan"],
+      "description": "PostgreSQL 15 primary. Stores encrypted PANs (AES-256), transaction records, and authorization history. Most sensitive asset in the CDE.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 5432, "source": "sg-001", "description": "Writes from payment-api"},
+        {"protocol": "tcp", "port": 5432, "source": "sg-003", "description": "Token lookups from tokenization-service"},
+        {"protocol": "tcp", "port": 5432, "source": "sg-011", "description": "Direct read — analytics-dashboard (non-CDE). No justification on file."},
+        {"protocol": "tcp", "port": 5432, "source": "sg-013", "description": "ETL pull — data-warehouse (non-CDE). Undocumented cross-boundary flow."},
+        {"protocol": "tcp", "port": 5432, "source": "sg-014", "description": "Direct read — reporting-service (non-CDE). Bypasses masking API."}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 443, "destination": "0.0.0.0/0", "description": "OS patch downloads via HTTPS"}
+      ]
+    },
+    {
+      "id": "sg-003",
+      "name": "tokenization-sg",
+      "service": "tokenization-service",
+      "environment": "CDE",
+      "tier": "api",
+      "tags": ["pci-inscope", "holds-key-material"],
+      "description": "Format-preserving tokenization service. Holds HSM references for encryption key material. All PANs entering  pass through this service.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 443, "source": "sg-001", "description": "PAN submission from payment-api"},
+        {"protocol": "tcp", "port": 443, "source": "0.0.0.0/0", "description": "Inbound 3DS webhook callbacks from card networks (Visa/MC)"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 5432, "destination": "sg-002", "description": "Persist token-to-PAN mapping"},
+        {"protocol": "tcp", "port": 443,  "destination": "sg-006", "description": "Key wrap/unwrap requests to KMS"}
+      ]
+    },
+    {
+      "id": "sg-004",
+      "name": "fraud-detection-sg",
+      "service": "fraud-detection",
+      "environment": "CDE",
+      "tier": "api",
+      "tags": ["pci-inscope"],
+      "description": "Real-time ML fraud scoring. Receives transaction context and returns a risk score.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 443, "source": "sg-001", "description": "Scoring requests from payment-api"},
+        {"protocol": "tcp", "port": 443, "source": "sg-003", "description": "Scoring requests from tokenization-service"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 443,  "destination": "sg-005", "description": "Fraud signals to compliance-reporting"},
+        {"protocol": "tcp", "port": 5432, "destination": "10.0.0.0/8", "description": "Historical DB lookups — overly broad destination CIDR"}
+      ]
+    },
+    {
+      "id": "sg-005",
+      "name": "compliance-reporting-sg",
+      "service": "compliance-reporting",
+      "environment": "CDE",
+      "tier": "api",
+      "tags": ["pci-inscope"],
+      "description": "Generates SAR/AML regulatory reports. Aggregates transaction data; output contains no raw PANs.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 443, "source": "sg-004", "description": "Fraud signals from fraud-detection"},
+        {"protocol": "tcp", "port": 443, "source": "sg-012", "description": "Audit event push from audit-log-service — ACCEPTED RISK (JTF-001)"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 443, "destination": "0.0.0.0/0", "description": "Outbound HTTPS to regulatory bodies (CNBV, SFC, BCB)"}
+      ]
+    },
+    {
+      "id": "sg-006",
+      "name": "kms-sg",
+      "service": "key-management-service",
+      "environment": "CDE",
+      "tier": "infrastructure",
+      "tags": ["pci-inscope", "holds-key-material"],
+      "description": "HSM-backed KMS. Wraps and unwraps DEKs used by the tokenization service.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 8443, "source": "sg-003", "description": "Key requests from tokenization-service"},
+        {"protocol": "tcp", "port": 8443, "source": "sg-001", "description": "Key requests from payment-api"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 443, "destination": "10.0.5.0/24", "description": "HSM cluster heartbeat and key sync"}
+      ]
+    },
+    {
+      "id": "sg-007",
+      "name": "pci-bastion-sg",
+      "service": "pci-bastion-host",
+      "environment": "CDE",
+      "tier": "infrastructure",
+      "tags": ["pci-inscope", "admin-access"],
+      "description": "Privileged jump host for CDE admin access. Only authorised SSH entry point into CDE systems.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 22, "source": "10.100.0.0/16", "description": "SSH from corporate VPN range"},
+        {"protocol": "tcp", "port": 22, "source": "0.0.0.0/0",     "description": "SSH open to internet — MISCONFIGURATION"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 22,   "destination": "10.0.0.0/8", "description": "SSH to any CDE host"},
+        {"protocol": "tcp", "port": 5432, "destination": "10.0.0.0/8", "description": "DB admin — overly broad destination CIDR"}
+      ]
+    },
+    {
+      "id": "sg-008",
+      "name": "settlement-sg",
+      "service": "settlement-service",
+      "environment": "CDE",
+      "tier": "api",
+      "tags": ["pci-inscope"],
+      "description": "Handles final net settlement with card networks and downstream PSPs.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 443, "source": "sg-001", "description": "Settlement triggers from payment-api"},
+        {"protocol": "tcp", "port": 443, "source": "sg-015", "description": "Status checks from ops-dashboard — UNDOCUMENTED"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 443, "destination": "0.0.0.0/0", "description": "Outbound to card network settlement endpoints"}
+      ]
+    },
+    {
+      "id": "sg-009",
+      "name": "api-gateway-sg",
+      "service": "api-gateway",
+      "environment": "non-CDE",
+      "tier": "edge",
+      "tags": ["internet-facing"],
+      "description": "Public-facing API gateway. Terminates TLS, enforces OAuth 2.0, routes to internal services.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 443, "source": "0.0.0.0/0", "description": "Public HTTPS traffic"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 443, "destination": "sg-001", "description": "Authenticated payment requests to payment-api"},
+        {"protocol": "tcp", "port": 443, "destination": "sg-016", "description": "Merchant portal traffic"}
+      ]
+    },
+    {
+      "id": "sg-010",
+      "name": "load-balancer-sg",
+      "service": "internal-load-balancer",
+      "environment": "non-CDE",
+      "tier": "edge",
+      "tags": [],
+      "description": "Internal ALB distributing traffic across payment-api instances.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 443, "source": "sg-009", "description": "From API gateway"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 443, "destination": "sg-001", "description": "To payment-api instances"}
+      ]
+    },
+    {
+      "id": "sg-011",
+      "name": "analytics-dashboard-sg",
+      "service": "analytics-dashboard",
+      "environment": "non-CDE",
+      "tier": "internal",
+      "tags": [],
+      "description": "Business intelligence dashboard. Should consume pre-aggregated metrics from data-warehouse, not raw transaction data.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 443, "source": "10.100.0.0/16", "description": "HTTPS from corporate VPN"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 5432, "destination": "sg-002", "description": "Direct read from payment-transactions-db — VIOLATION"},
+        {"protocol": "tcp", "port": 5432, "destination": "sg-013", "description": "Read from data-warehouse (correct path)"}
+      ]
+    },
+    {
+      "id": "sg-012",
+      "name": "audit-log-sg",
+      "service": "audit-log-service",
+      "environment": "non-CDE",
+      "tier": "infrastructure",
+      "tags": ["soc2-type2"],
+      "description": "Centralized audit logging. SOC 2 Type II certified. Push-only to compliance-reporting; cannot query CDE systems. TLS 1.3 + mTLS.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 443, "source": "10.0.0.0/8", "description": "Log ingestion from internal services"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 443, "destination": "sg-005", "description": "Push audit events to compliance-reporting — JTF-001"},
+        {"protocol": "tcp", "port": 9997, "destination": "sg-017", "description": "Splunk forwarder to SIEM"}
+      ]
+    },
+    {
+      "id": "sg-013",
+      "name": "data-warehouse-sg",
+      "service": "data-warehouse",
+      "environment": "non-CDE",
+      "tier": "data",
+      "tags": [],
+      "description": "Snowflake data warehouse. Should store only pre-aggregated, anonymized metrics — never raw PANs.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 5432, "source": "sg-002", "description": "ETL pull from payment-transactions-db — UNDOCUMENTED"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 443, "destination": "0.0.0.0/0", "description": "Snowflake cloud sync"}
+      ]
+    },
+    {
+      "id": "sg-014",
+      "name": "reporting-service-sg",
+      "service": "reporting-service",
+      "environment": "non-CDE",
+      "tier": "internal",
+      "tags": [],
+      "description": "Merchant-facing reporting service. Should consume masked summaries via API — not raw DB access.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 443, "source": "sg-016", "description": "Requests from merchant-portal"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 5432, "destination": "sg-002", "description": "Direct read from payment-transactions-db — VIOLATION"}
+      ]
+    },
+    {
+      "id": "sg-015",
+      "name": "ops-dashboard-sg",
+      "service": "ops-dashboard",
+      "environment": "non-CDE",
+      "tier": "internal",
+      "tags": [],
+      "description": "Internal operations dashboard for  support team.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 443, "source": "10.100.0.0/16", "description": "HTTPS from corporate VPN"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 443, "destination": "sg-008", "description": "Settlement status polling — UNDOCUMENTED cross-boundary"}
+      ]
+    },
+    {
+      "id": "sg-016",
+      "name": "merchant-portal-sg",
+      "service": "merchant-portal",
+      "environment": "non-CDE",
+      "tier": "edge",
+      "tags": ["internet-facing"],
+      "description": "Merchant self-service portal. Account management, masked transaction history, payout reporting.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 443, "source": "0.0.0.0/0", "description": "Public HTTPS"},
+        {"protocol": "tcp", "port": 443, "source": "sg-009",    "description": "Via API gateway"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 443, "destination": "sg-014", "description": "Masked data from reporting-service"},
+        {"protocol": "tcp", "port": 443, "destination": "sg-001", "description": "Payment initiation to payment-api"}
+      ]
+    },
+    {
+      "id": "sg-017",
+      "name": "siem-sg",
+      "service": "siem-platform",
+      "environment": "non-CDE",
+      "tier": "infrastructure",
+      "tags": [],
+      "description": "Splunk SIEM. Receives structured log events. No direct access to CDE systems.",
+      "inbound_rules": [
+        {"protocol": "tcp", "port": 9997, "source": "10.0.0.0/8", "description": "Splunk forwarder from internal hosts"}
+      ],
+      "outbound_rules": [
+        {"protocol": "tcp", "port": 443, "destination": "0.0.0.0/0", "description": "Splunk Cloud sync"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,192 @@
+# Kubernetes NetworkPolicies — Test payment cluster
+# Namespace conventions:
+#   cde-payments   → CDE (cardholder data environment)
+#   cde-tokenize   → CDE
+#   non-cde-ops    → non-CDE
+#   non-cde-bi     → non-CDE (business intelligence)
+#   non-cde-infra  → non-CDE (shared infra: logging, SIEM)
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-payment-api-ingress
+  namespace: cde-payments
+  annotations:
+    environment: CDE
+    service: payment-api
+    pci_justification: "Inbound from API gateway only; port 443 TLS enforced"
+spec:
+  podSelector:
+    matchLabels:
+      app: payment-api
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: non-cde-ops
+          podSelector:
+            matchLabels:
+              app: api-gateway
+      ports:
+        - protocol: TCP
+          port: 443
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: payment-transactions-db
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              name: cde-tokenize
+      ports:
+        - protocol: TCP
+          port: 443
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-tokenization-ingress
+  namespace: cde-tokenize
+  annotations:
+    environment: CDE
+    service: tokenization-service
+    pci_justification: "Accepts inbound from cde-payments only"
+spec:
+  podSelector:
+    matchLabels:
+      app: tokenization-service
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: cde-payments
+      ports:
+        - protocol: TCP
+          port: 443
+    - from: []   # VIOLATION: empty from = allow all namespaces
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: payment-transactions-db
+          namespaceSelector:
+            matchLabels:
+              name: cde-payments
+      ports:
+        - protocol: TCP
+          port: 5432
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bi-to-cde-read
+  namespace: non-cde-bi
+  annotations:
+    environment: non-CDE
+    service: analytics-dashboard
+    # NOTE: No pci_justification provided — undocumented cross-boundary access
+spec:
+  podSelector:
+    matchLabels:
+      app: analytics-dashboard
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              name: cde-payments
+        - podSelector:
+            matchLabels:
+              app: payment-transactions-db
+      ports:
+        - protocol: TCP
+          port: 5432   # VIOLATION: non-CDE BI directly querying CDE DB
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: audit-log-to-compliance
+  namespace: non-cde-infra
+  annotations:
+    environment: non-CDE
+    service: audit-log-service
+    pci_justification: "SOC 2 Type II certified service; TLS 1.3 enforced; read-only audit log push; approved by CISO 2024-03-15"
+spec:
+  podSelector:
+    matchLabels:
+      app: audit-log-service
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              name: cde-payments
+        - podSelector:
+            matchLabels:
+              app: compliance-reporting
+      ports:
+        - protocol: TCP
+          port: 443   # ACCEPTED RISK — has justification
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ops-dashboard-settlement
+  namespace: non-cde-ops
+  annotations:
+    environment: non-CDE
+    service: ops-dashboard
+    # No justification — undocumented
+spec:
+  podSelector:
+    matchLabels:
+      app: ops-dashboard
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              name: cde-payments
+        - podSelector:
+            matchLabels:
+              app: settlement-service
+      ports:
+        - protocol: TCP
+          port: 443   # UNDOCUMENTED cross-boundary flow
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-cde-payments
+  namespace: cde-payments
+  annotations:
+    environment: CDE
+    service: "_namespace_default"
+    pci_justification: "Default deny all; explicit allowlist above"
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
